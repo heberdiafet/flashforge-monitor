@@ -342,7 +342,7 @@ def test_client_without_orca() -> None:
     else:
         raise AssertionError("get_status sin check code debía fallar limpiamente")
 
-    # v0.10.2 — perfil LAN-only: solo IPs privadas/loopback/link-local.
+    # v0.10.1 — perfil LAN-only: solo IPs privadas/loopback/link-local.
     lan = module.FlashForgeClient(host="192.168.1.50", mock=True)
     expect(lan.host == "192.168.1.50", "IP privada aceptada")
     loop = module.FlashForgeClient(host="127.0.0.1", mock=True)
@@ -365,7 +365,7 @@ def test_client_without_orca() -> None:
     else:
         raise AssertionError("un nombre de host debió rechazarse")
 
-    # v0.10.2 — barrido de fuente: sin os.environ ni identificador 'requests'
+    # v0.10.1 — barrido de fuente: sin os.environ ni identificador 'requests'
     # (la revisión del hub los señalaba en v0.10.1).
     src = pathlib.Path(__file__).resolve().parent / "orca_plugins" / "flashforge_monitor" / "flashforge_monitor.py"
     text = src.read_text(encoding="utf-8")

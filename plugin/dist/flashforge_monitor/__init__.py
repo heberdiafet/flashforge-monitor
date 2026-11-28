@@ -6,7 +6,7 @@
 # name = "FlashForge Monitor"
 # description = "Dashboard para monitorear y controlar una FlashForge AD5X por red local"
 # author = "jfet"
-# version = "0.10.2"
+# version = "0.10.1"
 # ///
 
 """FlashForge Monitor — plugin de OrcaSlicer.
@@ -110,7 +110,7 @@ except ImportError:  # pragma: no cover
 # Constantes
 # ---------------------------------------------------------------------------
 
-PLUGIN_VERSION = "0.10.2"
+PLUGIN_VERSION = "0.10.1"
 
 #: Puerto de la API HTTP local (JSON). El 8899 es TCP crudo de texto (~M…): no
 #: se usa en este plugin. Ver docs/api-reference.md §1–2.
