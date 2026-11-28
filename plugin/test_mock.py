@@ -259,6 +259,14 @@ def test_client_without_orca() -> None:
     expect(live["speed"] == 130 and live["z_offset"] == -0.2, "speed/z-offset en el estado")
     expect(live["fan_part"] == 60 and live["fan_aux"] == 15, "ventiladores en el estado")
     expect(live["light"] == "open", "LED en el estado")
+    # Normalización de lightStatus: literales y booleanos que devuelve el firmware.
+    for raw, expected in (
+        ("open", "open"), ("close", "close"), ("on", "open"), ("off", "close"),
+        ("1", "open"), ("0", "close"), (1, "open"), (0, "close"),
+        (True, "open"), (False, "close"), ("", "close"), ("raro", ""),
+    ):
+        expect(module.normalize_light_status(raw) == expected,
+               f"normalize_light_status({raw!r}) = {module.normalize_light_status(raw)!r}")
     expect(demo.set_print_speed(0)["speed"] == module.SPEED_MIN, "velocidad acotada (mock)")
 
     # --- módulo 2 en modo demo ---
@@ -347,6 +355,19 @@ def test_client_without_orca() -> None:
     expect(module._parse_pid("0026") == 38, "pid hex '0026' = 38 (AD5X)")
     expect(len(module.PALETTE) == 24, "la paleta tiene 24 colores")
     expect("#FFFFFF" in module._PALETTE_HEX, "la paleta incluye blanco")
+
+    # Bug 2: el modo demo se desactiva por formato de credenciales.
+    valid_printer = {"name": "Taller", "ip": "192.168.1.50",
+                     "serial": "SNAD5X000001", "check_code": "a1b2c3d4"}
+    normalized = module._sanitize_config({"mock": True, "printers": [valid_printer]})
+    expect(normalized["mock"] is False,
+           "mock=True con IP+serial+check code válidos → mock=False")
+    incomplete = dict(valid_printer, check_code="a1b2")
+    expect(module._sanitize_config({"mock": True, "printers": [incomplete]})["mock"] is True,
+           "credenciales incompletas mantienen el modo demo")
+    expect(module._sanitize_config({"mock": True, "printers": [
+        dict(valid_printer, ip="no-es-una-ip")]})["mock"] is True,
+        "una IP no parseable mantiene el modo demo")
 
     # _request sin host: error controlado, no un URLError crudo.
     try:
@@ -1366,7 +1387,7 @@ def test_page_with_fake_orca() -> None:
         "config": {
             "printers": [
                 {"name": "AD5X taller", "ip": "192.168.1.50",
-                 "serial": "SNAD5X000001", "check_code": "a1b2c3d4"},
+                 "serial": "SNAD5X000001", "check_code": "demo0000"},
                 {"name": "Sala", "ip": "192.168.8.31", "serial": "SNOTRA1234567"},
             ],
             "active_printer": 0,
@@ -1383,7 +1404,7 @@ def test_page_with_fake_orca() -> None:
     expect(stored["printers"][0]["name"] == "AD5X taller", "nombre guardado")
     expect(stored["poll_interval"] == 2, f"intervalo guardado: {stored['poll_interval']!r}")
     expect(stored["notify_on_finish"] is False, "flag de notificación guardado")
-    expect(stored["printers"][0]["check_code"] == "a1b2c3d4", "check code guardado")
+    expect(stored["printers"][0]["check_code"] == "demo0000", "check code guardado")
     expect("check_code" not in saved["config"]["printers"][0],
            "el check code no se reenvía a la página")
 
@@ -1400,17 +1421,17 @@ def test_page_with_fake_orca() -> None:
         "notify_on_error": True,
     }})
     stored = json.loads(page.get_config())
-    expect(stored["printers"][0]["check_code"] == "a1b2c3d4",
+    expect(stored["printers"][0]["check_code"] == "demo0000",
            "el check code se conserva al editar nombre/IP")
     expect(stored["active_printer"] == 1, "impresora activa guardada")
 
     # Compatibilidad con el payload v1 (formulario antiguo) → printers[0].
     page.on_message({"type": "save-config", "config": {
-        "host": "192.168.1.77", "serial": "SN123", "check_code": "abcd1234",
+        "host": "192.168.1.77", "serial": "SN123", "check_code": "demo1234",
         "interval": 4, "mock": True}})
     stored = json.loads(page.get_config())
     expect(stored["printers"][0]["ip"] == "192.168.1.77", "guardado v1 compatible")
-    expect(stored["printers"][0]["check_code"] == "abcd1234", "código v1 conservado")
+    expect(stored["printers"][0]["check_code"] == "demo1234", "código v1 conservado")
     expect(stored["poll_interval"] == 4, "intervalo v1 migrado")
 
     # Basura: no debe romper nada ni aceptarse.
@@ -1888,7 +1909,7 @@ def test_page_with_fake_orca() -> None:
     page3 = page_cls()
     page3._stored_config = json.dumps({
         "printers": [{"name": "muerta", "ip": "127.0.0.1:1",
-                      "serial": "SN123", "check_code": "abcd"}],
+                      "serial": "SN123", "check_code": "abcd1234"}],
         "active_printer": 0,
         "poll_interval": 60,
         "mock": False,
@@ -1911,6 +1932,134 @@ def test_page_with_fake_orca() -> None:
                "refresh interrumpe el backoff y sondea de inmediato")
     finally:
         page3.on_unload()
+
+    # --- Bug 1: LED normalizado, estado optimista y reconciliación ---
+    class FakeLedClient:
+        """Cliente mínimo para probar el flujo LED sin red."""
+
+        mock = False
+        host = "192.168.1.50"
+
+        def __init__(self) -> None:
+            self.light = "close"
+            self.calls: list[bool] = []
+
+        def get_camera_url(self) -> str:
+            return ""
+
+        def get_endstops(self) -> dict:
+            return {"ok": False, "error": "sin M119 en el fake"}
+
+        def set_led(self, on: bool) -> dict:
+            self.calls.append(bool(on))
+            return {"ok": True, "light": "open" if on else "close", "mock": False}
+
+        def get_snapshot(self) -> dict:
+            return {
+                "status": {
+                    "state": "ready",
+                    "nozzle": {"current": 0.0, "target": 0.0},
+                    "bed": {"current": 0.0, "target": 0.0},
+                    "job": {"name": "", "progress": 0.0, "remaining_min": 0,
+                            "remaining_s": 0, "elapsed_s": 0, "layer": 0,
+                            "total_layers": 0},
+                    "error_code": "", "speed": 100, "fan_part": 0, "fan_aux": 0,
+                    "light": self.light,
+                },
+                "ifs": {"slots": [], "active_slot": 0, "has_station": False,
+                        "slot_count": 0},
+                "camera_url": "",
+            }
+
+    led_page = page_cls()
+    led_page._ensure_state()
+    led_page._lang = "es"
+    fake_led = FakeLedClient()
+    led_page._client = fake_led
+    led_page._poll_once()
+    expect(led_page.messages("status")[-1]["light"] == "close",
+           "estado inicial del LED close")
+
+    before_status = len(led_page.messages("status"))
+    before_ack = len(led_page.messages("command-ack"))
+    led_page._run_action("set-led", {"on": True})
+    immediate = wait_new_message(led_page, "status", before_status, timeout=2.0)
+    expect(immediate is not None and immediate.get("light") == "open",
+           f"set-led publica el estado optimista: {immediate}")
+    ack = wait_new_message(led_page, "command-ack", before_ack, timeout=2.0)
+    expect(ack is not None and ack.get("message") == "LED actualizado.",
+           f"acuse del LED: {ack}")
+
+    # El firmware sigue diciendo "close": gana el último comando y se reenvía.
+    led_page._poll_once()
+    expect(led_page.messages("status")[-1]["light"] == "open",
+           "el último comando gana sobre un lightStatus atrasado")
+    expect(fake_led.calls == [True, True], f"se reenvió open una vez: {fake_led.calls}")
+
+    # Ya refleja "open": no se reenvía más.
+    fake_led.light = "open"
+    led_page._poll_once()
+    expect(led_page.messages("status")[-1]["light"] == "open", "detail open se respeta")
+    expect(len(fake_led.calls) == 2, f"sin reenvíos extra: {fake_led.calls}")
+
+    # Literal alternativo "on" + comando close: gana close y se reenvía.
+    fake_led.light = "on"
+    led_page._run_action("set-led", {"on": False})
+    led_page._poll_once()
+    expect(led_page.messages("status")[-1]["light"] == "close",
+           "un literal 'on' no bloquea el apagado")
+    expect(fake_led.calls[-1] is False, f"se reenvió close: {fake_led.calls}")
+
+    # Valor desconocido: se conserva el último comando, sin reenviar.
+    fake_led.light = "desconocido"
+    calls_before = len(fake_led.calls)
+    led_page._poll_once()
+    expect(led_page.messages("status")[-1]["light"] == "close",
+           "lightStatus desconocido conserva el último comando")
+    expect(len(fake_led.calls) == calls_before,
+           "un valor desconocido no provoca reenvíos")
+
+    # --- Bug 2: guardar una impresora válida desactiva el modo demo ---
+    cfg_page = page_cls()
+    cfg_page._ensure_state()
+    cfg_page._stored_config = "{}"
+    valid_cfg = {
+        "printers": [{"name": "Taller", "ip": "192.168.1.50",
+                      "serial": "SNAD5X000001", "check_code": "a1b2c3d4"}],
+        "active_printer": 0, "poll_interval": 5, "mock": True,
+        "notify_on_finish": True, "notify_on_error": True,
+    }
+    cfg_page.on_message({"type": "save-config", "config": valid_cfg})
+    saved = cfg_page.messages("config-saved")[-1]
+    expect(saved.get("ok") is True and saved.get("demo_auto_disabled") is True,
+           f"flag demo_auto_disabled al guardar: {saved}")
+    stored = json.loads(cfg_page.get_config())
+    expect(stored["mock"] is False,
+           "la config guardada deja de ser demo con credenciales válidas")
+
+    incomplete_cfg = dict(valid_cfg)
+    incomplete_cfg["printers"] = [{"name": "Taller", "ip": "192.168.1.50",
+                                   "serial": "SNAD5X000001", "check_code": "a1b2"}]
+    cfg_page.on_message({"type": "save-config", "config": incomplete_cfg})
+    saved_bad = cfg_page.messages("config-saved")[-1]
+    expect(saved_bad.get("demo_auto_disabled") is False,
+           "sin credenciales completas no se desactiva el demo")
+    expect(json.loads(cfg_page.get_config())["mock"] is True,
+           "credenciales incompletas mantienen mock=True")
+
+    # --- i18n ES/EN de los textos nuevos ---
+    for source, target in (
+        ("LED actualizado.", "LED updated."),
+        ("Se desactiva solo al guardar IP + serial + check code válidos (8 hex).",
+         "It turns off only when you save a valid IP + serial + check code (8 hex)."),
+        ("Configura la impresora (IP, número de serie y Printer ID de 8 caracteres) "
+         "para empezar.",
+         "Set up the printer (IP, serial number and 8-character Printer ID) to start."),
+    ):
+        expect((source, target) in module._I18N_PAIRS,
+               f"falta el par i18n: {source!r}")
+        expect(module.translate_text(source, "en") == target,
+               f"traducción EN de {source!r}")
 
 
 # ---------------------------------------------------------------------------

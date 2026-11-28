@@ -6,7 +6,7 @@
 # name = "FlashForge Monitor"
 # description = "Dashboard para monitorear y controlar una FlashForge AD5X por red local"
 # author = "jfet"
-# version = "0.10.0"
+# version = "0.10.1"
 # ///
 
 """FlashForge Monitor — plugin de OrcaSlicer.
@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import ipaddress
 import json
 import math
 import os
@@ -109,7 +110,7 @@ except ImportError:  # pragma: no cover
 # Constantes
 # ---------------------------------------------------------------------------
 
-PLUGIN_VERSION = "0.10.0"
+PLUGIN_VERSION = "0.10.1"
 
 #: Puerto de la API HTTP local (JSON). El 8899 es TCP crudo de texto (~M…): no
 #: se usa en este plugin. Ver docs/api-reference.md §1–2.
@@ -160,6 +161,34 @@ def normalize_state(value: Any) -> str:
     """Cualquier estado desconocido se trata como ``busy`` (regla del firmware)."""
     state = str(value or "").strip()
     return state if state in KNOWN_STATES else "busy"
+
+
+#: Literales que el firmware usa para el LED (se han visto ``open``/``close``,
+#: pero algunos firmwares devuelven ``on``/``off`` o un booleano).
+_LIGHT_ON = frozenset({"open", "on", "1", "true"})
+_LIGHT_OFF = frozenset({"close", "off", "0", "false", ""})
+
+
+def normalize_light_status(value: Any) -> str:
+    """Normaliza ``lightStatus`` a ``"open"``/``"close"``.
+
+    Devuelve ``""`` para un valor desconocido: el llamador conserva entonces el
+    último estado de comando conocido (ver ``_FlashForgePageLogic._poll_once``).
+    """
+    if isinstance(value, bool):
+        return "open" if value else "close"
+    if isinstance(value, (int, float)):
+        if value == 1:
+            return "open"
+        if value == 0:
+            return "close"
+        return ""
+    text = str(value or "").strip().lower()
+    if text in _LIGHT_ON:
+        return "open"
+    if text in _LIGHT_OFF:
+        return "close"
+    return ""
 
 
 #: Estados de impresión: también a 2 s para progreso/avisos fluidos.
@@ -775,7 +804,20 @@ _I18N_PAIRS: list[tuple[str, str]] = [('Sin vista previa', 'No preview'),
  ('Orden no válida: {action}', 'Invalid command: {action}'),
  ('No disponible mientras imprime o está en pausa', 'Not available while printing or paused'),
  ('Calibración completada', 'Calibration completed'),
- ('✓ Operación completada', '✓ Operation completed')]
+ ('✓ Operación completada', '✓ Operation completed'),
+ ('LED actualizado.', 'LED updated.'),
+ ('Estás en modo demo: los datos son simulados. Configura IP, número de serie y Printer ID válidos '
+  'para conectar con tu impresora.',
+  'You are in demo mode: data is simulated. Set a valid IP, serial number and Printer ID to connect '
+  'to your printer.'),
+ ('Se desactivó el modo demo: se detectó una impresora configurada con IP, serial y Printer ID '
+  'válidos.',
+  'Demo mode was turned off: a configured printer with a valid IP, serial and Printer ID was '
+  'detected.'),
+ ('Se desactiva solo al guardar IP + serial + check code válidos (8 hex).',
+  'It turns off only when you save a valid IP + serial + check code (8 hex).'),
+ ('Configura la impresora (IP, número de serie y Printer ID de 8 caracteres) para empezar.',
+  'Set up the printer (IP, serial number and 8-character Printer ID) to start.')]
 
 STRINGS: dict[str, dict[str, str]] = {"es": {}, "en": {}}
 for _index, (_es, _en) in enumerate(_I18N_PAIRS):
@@ -1549,7 +1591,7 @@ class FlashForgeClient:
             "z_offset": round(_to_float(detail.get("zAxisCompensation")), 2),
             "fan_part": _to_int(detail.get("coolingFanSpeed")),
             "fan_aux": _to_int(detail.get("coolingFanLeftSpeed")),
-            "light": str(detail.get("lightStatus") or ""),
+            "light": normalize_light_status(detail.get("lightStatus")),
             "shutdown_minutes": (
                 _to_int(detail.get("autoShutdownTime"))
                 if str(detail.get("autoShutdown") or "").lower() == "open" else 0
@@ -2564,6 +2606,15 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   .banner.info { background: color-mix(in srgb, var(--accent) 13%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
   .banner.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
 
+  /* Aviso permanente: modo demo con una impresora configurada (Bug 2 del hub). */
+  .demo-notice {
+    display: none; align-items: center; gap: 8px;
+    padding: 9px 12px; border-radius: 10px; margin-bottom: 12px; font-size: 13px;
+    background: color-mix(in srgb, var(--warn) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  }
+  .demo-notice.show { display: flex; }
+
   /* ---------- botones ---------- */
   .btn {
     display: inline-flex; align-items: center; gap: 7px; justify-content: center;
@@ -3181,6 +3232,10 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   <button class="btn sm" id="banner-btn" type="button" hidden></button>
 </div>
 
+<div class="demo-notice" id="demo-notice" role="status">
+  <span id="demo-notice-text">Estás en modo demo: los datos son simulados. Configura IP, número de serie y Printer ID válidos para conectar con tu impresora.</span>
+</div>
+
 <div class="dash">
 
   <div class="row-top">
@@ -3530,6 +3585,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     <input type="checkbox" id="f-mock" checked />
     <span>Modo demo (datos simulados)</span>
   </label>
+  <div class="hint">Se desactiva solo al guardar IP + serial + check code válidos (8 hex).</div>
   <label class="check-inline" for="f-notify-finish" style="margin-top:8px">
     <input type="checkbox" id="f-notify-finish" checked />
     <span>Avisar al terminar un trabajo</span>
@@ -3678,7 +3734,8 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     platformBusy: false,
     popAnchor: null,
     lastFocus: null,
-    extraAction: null
+    extraAction: null,
+    lastLight: ""
   };
 
   var i18nExact = Object.create(null);
@@ -3844,6 +3901,18 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     var n = Number(value);
     if (value === null || value === undefined || !isFinite(n)) { return "—"; }
     return n.toFixed(digits);
+  }
+  // Normaliza lightStatus: el firmware devuelve "open"/"close", pero también
+  // se han visto "on"/"off", 1/0 o vacío. "" = desconocido (se conserva el último).
+  function lightState(value) {
+    if (value === true || value === 1) { return "open"; }
+    if (value === false || value === 0) { return "close"; }
+    var text = String(value === null || value === undefined ? "" : value).trim().toLowerCase();
+    if (text === "open" || text === "on" || text === "1" || text === "true") { return "open"; }
+    if (text === "close" || text === "off" || text === "0" || text === "false" || text === "") {
+      return "close";
+    }
+    return "";
   }
   function fmtMin(minutes) {
     var m = Math.round(Number(minutes));
@@ -4369,8 +4438,12 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     $("sensor-bed").classList.toggle("cool", Number(bed.current) < 60);
 
     setText("z-live", num(msg.z_offset, 2) + " mm");
-    setText("led-live", msg.light === "open" ? "encendida" : (msg.light === "close" ? "apagada" : "—"));
-    $("btn-led").textContent = msg.light === "open" ? "Apagar" : "Encender";
+    var light = lightState(msg.light);
+    if (light) { ui.lastLight = light; }
+    var lightShown = light || ui.lastLight || "";
+    setText("led-live", lightShown === "open" ? "encendida" : (lightShown === "close" ? "apagada" : "—"));
+    $("btn-led").textContent = lightShown === "open" ? "Apagar" : "Encender";
+    $("btn-led").setAttribute("aria-pressed", lightShown === "open" ? "true" : "false");
 
     // Error activo (el chip del hero lo muestra; el botón de extras lo limpia)
     $("m-error-clear").disabled = !errorCode;
@@ -5415,6 +5488,8 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     cfg = (next && typeof next === "object") ? next : {};
     intervalSec = Math.max(1, Number(cfg.poll_interval || cfg.interval) || 5);
     $("demo-badge").hidden = !cfg.mock;
+    var configuredPrinters = (cfg.printers || []).length;
+    $("demo-notice").classList.toggle("show", !!(cfg.mock && configuredPrinters));
     setLanguage(String(cfg.resolved_language || (cfg.language === "es" ? "es" : "en")));
     fillPrinterSelect();
     if (previous !== cfg.active_printer) {
@@ -5423,7 +5498,8 @@ window.__I18N_PAIRS = {{I18N_JSON}};
       renderHomingChip();
     }
     var printer = (cfg.printers || [])[Number(cfg.active_printer) || 0];
-    if (!printer || (!printer.ip && !cfg.mock)) {
+    var printerReady = !!(printer && printer.ip && printer.serial && printer.has_check_code);
+    if (!printer || (!cfg.mock && !printerReady)) {
       showBanner("warn",
         cfg.mock ? "Configura tu impresora; mientras tanto se muestran datos de demostración."
                  : "Configura tu impresora para empezar.",
@@ -5690,7 +5766,11 @@ window.__I18N_PAIRS = {{I18N_JSON}};
         if (msg.ok) {
           if (msg.config) { applyConfig(msg.config); }
           closeDrawer();
-          toast("Configuración guardada");
+          if (msg.demo_auto_disabled) {
+            toast("Se desactivó el modo demo: se detectó una impresora configurada con IP, serial y Printer ID válidos.", "warn");
+          } else {
+            toast("Configuración guardada");
+          }
           send({ type: "refresh" });
         } else {
           showBanner("error", msg.message || "No se pudo guardar la configuración.", null, null, true);
@@ -5829,7 +5909,18 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     // Mini controles
     $("btn-z").addEventListener("click", function () { zOffsetPopover(this); });
     $("btn-led").addEventListener("click", function () {
-      send({ type: "set-led", on: $("btn-led").textContent === "Encender" });
+      var button = $("btn-led");
+      if (button.disabled) { return; }
+      // aria-pressed evita depender del texto traducido («Encender»/«Turn on»).
+      var turnOn = button.getAttribute("aria-pressed") !== "true";
+      ui.lastLight = turnOn ? "open" : "close";
+      button.textContent = turnOn ? "Apagar" : "Encender";
+      button.setAttribute("aria-pressed", turnOn ? "true" : "false");
+      applyI18n(button);
+      // Anti doble-click: el firmware tarda en confirmar; 600 ms bastan.
+      button.disabled = true;
+      send({ type: "set-led", on: turnOn });
+      setTimeout(function () { button.disabled = false; }, 600);
     });
 
     // Cámara
@@ -6168,6 +6259,7 @@ _CONFIG_HTML = r"""<!DOCTYPE html>
       <input type="checkbox" id="mock" checked />
       <span>Modo demo (datos simulados, sin impresora)</span>
     </label>
+    <div class="hint">Se desactiva solo al guardar IP + serial + check code válidos (8 hex).</div>
     <label class="check" for="notify_finish">
       <input type="checkbox" id="notify_finish" checked />
       <span>Avisar al terminar un trabajo</span>
@@ -6357,16 +6449,25 @@ window.__I18N_PAIRS = {{I18N_JSON}};
       notify_on_error: $("notify_error").checked
     };
     saveBtn.disabled = true;
+    var wantedMock = $("mock").checked;
     setStatus("", "Guardando…");
     try {
       await bridge.saveConfig(JSON.stringify(cfg));
       await loadConfig();
-      setStatus("ok", "Guardado ✔");
+      if (wantedMock && !$("mock").checked) {
+        setStatus("warn", "Se desactivó el modo demo: se detectó una impresora configurada con IP, serial y Printer ID válidos.");
+      } else {
+        setStatus("ok", "Guardado ✔");
+      }
     } catch (err1) {
       try {
         await bridge.saveConfig(cfg);
         await loadConfig();
-        setStatus("ok", "Guardado ✔");
+        if (wantedMock && !$("mock").checked) {
+          setStatus("warn", "Se desactivó el modo demo: se detectó una impresora configurada con IP, serial y Printer ID válidos.");
+        } else {
+          setStatus("ok", "Guardado ✔");
+        }
       } catch (err2) {
         setStatus("err", "No se pudo guardar: " + err2);
       }
@@ -6639,12 +6740,18 @@ class _FlashForgePageLogic:
         self._current_state = ""
         self._last_calibration = ""      # "level" | "vibr" | "" (disparo local)
         self._last_filament_action = ""  # "load" | "unload" | ""
+        # LED: último comando enviado ("open"/"close") y último status publicado.
+        # El firmware tarda en reflejar lightStatus; el comando manda en la UI.
+        self._last_led_cmd = ""
+        self._led_resend_at = 0.0
+        self._last_status: dict[str, Any] | None = None
         self._last_completed_job = ""
         self._last_completed_elapsed = 0
         self._consecutive_failures = 0   # backoff de red
         self._local_intent: dict[str, Any] | None = None
         self._intent_suppress_until = 0.0
         self._rescue_attempted = False
+        self._demo_auto_disabled = False
         self._lang = "en"
 
     # -- contrato de la capability -----------------------------------------
@@ -6815,7 +6922,14 @@ class _FlashForgePageLogic:
         merged["printers"] = _merge_printer_secrets(
             incoming.get("printers") or [], current.get("printers") or []
         )
+        requested_mock = bool(merged.get("mock", True))
         cleaned = _sanitize_config(merged)
+        # Flag efímero para la UI: solo se levanta si el usuario pidió demo y
+        # la normalización lo desactivó por tener una impresora válida.
+        self._demo_auto_disabled = bool(
+            requested_mock and not cleaned.get("mock")
+            and _has_valid_printer(cleaned.get("printers"))
+        )
 
         try:
             result = super().save_config(json.dumps(cleaned))  # type: ignore[misc]
@@ -6923,6 +7037,9 @@ class _FlashForgePageLogic:
         message: dict[str, Any] = {"type": "config-saved", "ok": ok}
         if ok:
             message["config"] = _public_config(cfg)
+            message["demo_auto_disabled"] = bool(
+                getattr(self, "_demo_auto_disabled", False)
+            )
             self._enqueue(("config", cfg))
         else:
             message["message"] = "No se pudo guardar la configuración."
@@ -7170,6 +7287,17 @@ class _FlashForgePageLogic:
         ):
             return  # misma impresora: conservar estado (p. ej. progreso del demo)
 
+        # Con mock=False, una impresora incompleta nunca debe producir datos
+        # falsos ni un crash: se queda sin cliente y el sondeo publica un aviso
+        # claro de configuración (ver _poll_once).
+        if not mock and not _printer_credentials_valid(printer):
+            self._client = None
+            self._last_status = None
+            self._last_led_cmd = ""
+            self._led_resend_at = 0.0
+            _log("config sin credenciales completas: no se abre ninguna conexión")
+            return
+
         name, port = split_host_port(host, API_PORT)
         self._client = FlashForgeClient(
             host=name,
@@ -7196,6 +7324,9 @@ class _FlashForgePageLogic:
         self._last_filament_action = ""
         self._last_completed_job = ""
         self._last_completed_elapsed = 0
+        self._last_led_cmd = ""
+        self._led_resend_at = 0.0
+        self._last_status = None
         self._consecutive_failures = 0
         self._intent_suppress_until = 0.0
         if self._local_intent is not None:
@@ -7310,10 +7441,14 @@ class _FlashForgePageLogic:
     def _poll_once(self) -> None:
         client = self._client
         if client is None:
+            message = "Configura tu impresora para empezar a monitorear."
+            if not bool(self._cfg.get("mock")):
+                message = ("Configura la impresora (IP, número de serie y Printer ID "
+                           "de 8 caracteres) para empezar.")
             self._post({
                 "type": "error",
                 "needs_setup": True,
-                "message": "Configura tu impresora para empezar a monitorear.",
+                "message": message,
             })
             return
 
@@ -7346,6 +7481,7 @@ class _FlashForgePageLogic:
             status["raw_state"] = raw_state
             status["state"] = state
         self._current_state = state
+        self._reconcile_led(client, status)
         self._update_intent_from_status(
             state, str(status.get("error_code") or "").strip()
         )
@@ -7385,6 +7521,7 @@ class _FlashForgePageLogic:
             "latency_ms": int((time.monotonic() - started) * 1000),
         })
         self._post(payload)
+        self._last_status = dict(payload)
         self._maybe_check_homing(client)
         self._maybe_notify(status)
 
@@ -7402,6 +7539,47 @@ class _FlashForgePageLogic:
             "mock": client.mock,
             "ts": time.time(),
         })
+
+    def _reconcile_led(self, client: FlashForgeClient, status: dict[str, Any]) -> None:
+        """Reconcilia ``lightStatus`` con el último comando LED enviado.
+
+        Decisión: **gana el último comando**. La AD5X tarda en reflejar
+        ``lightStatus`` (y algunos firmwares devuelven ``on``/``off``); si se
+        dejara ganar al firmware, el botón quedaría en «Apagar» y cada click
+        reenviaría ``close``, impidiendo volver a encender. Un valor
+        desconocido también se sustituye por el comando. Si el firmware
+        contradice el comando, se reenvía el comando (como máximo cada 3 s)
+        para que se re-pille sin bucles de red.
+        """
+        light = normalize_light_status(status.get("light"))
+        last = self._last_led_cmd
+        if not last:
+            status["light"] = light
+            return
+        status["light"] = last
+        if light == last:
+            self._led_resend_at = 0.0
+            return
+        if not light:
+            return
+        now = time.monotonic()
+        if now - self._led_resend_at < 3.0:
+            return
+        self._led_resend_at = now
+        try:
+            client.set_led(last == "open")
+            _log(f"LED: el firmware dijo {light!r}; se reenvió {last!r}")
+        except FlashForgeError as exc:
+            _log(f"LED: no se pudo reenviar {last!r}: {exc}")
+
+    def _post_led_optimistic(self, light: str) -> None:
+        """Publica de inmediato el estado del último comando LED (toast/UI)."""
+        base = self._last_status
+        if not base:
+            return
+        payload = dict(base)
+        payload.update({"type": "status", "light": light, "ts": time.time()})
+        self._post(payload)
 
     def _maybe_check_homing(self, client: FlashForgeClient) -> None:
         """Consulta ~M119 como máximo cada 30 s (o cada 5 s tras un home)."""
@@ -7708,6 +7886,11 @@ class _FlashForgePageLogic:
             _post_unexpected(self, kind, exc)
             return False
 
+        if kind == "set-led":
+            # Publica ya el estado del comando (optimista) y deja que el
+            # siguiente /detail lo reconcilie; el worker re-sondea al volver.
+            self._last_led_cmd = "open" if payload.get("on") else "close"
+            self._post_led_optimistic(self._last_led_cmd)
         if kind == "home":
             self._set_intent("homing")
             # El home es asíncrono: refresca ~M119 cada 5 s durante 30 s.
@@ -7838,6 +8021,37 @@ def _clean_label(value: Any, default: str = "") -> str:
     return (text or default)[:48]
 
 
+#: Printer ID / check code: 8 caracteres hexadecimales (formato del firmware).
+_CHECK_CODE_RE = re.compile(r"^[0-9a-fA-F]{8}$")
+
+
+def _printer_credentials_valid(entry: dict[str, Any]) -> bool:
+    """¿La entrada tiene IP parseable, serial y Printer ID de 8 hex?
+
+    La regla es **por formato** (determinista y testeable): no se abre ninguna
+    conexión. Un chequeo live (ping/detail) podría acompañar a la UI, pero no
+    debe bloquear el guardado si falla.
+    """
+    if not isinstance(entry, dict):
+        return False
+    host = str(entry.get("ip") or "").strip()
+    serial = str(entry.get("serial") or "").strip()
+    code = str(entry.get("check_code") or "").strip()
+    if not host or not serial or not _CHECK_CODE_RE.fullmatch(code):
+        return False
+    try:
+        # Se acepta «IP» o «IP:puerto»: se valida la parte de host.
+        ipaddress.ip_address(split_host_port(host)[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _has_valid_printer(printers: Any) -> bool:
+    """True si al menos una impresora tiene credenciales completas y válidas."""
+    return any(_printer_credentials_valid(entry) for entry in (printers or []))
+
+
 def _sanitize_printer(entry: dict[str, Any], index: int) -> dict[str, str]:
     """Normaliza una entrada de impresora del schema v2."""
     default_name = f"Impresora {index + 1}"
@@ -7885,6 +8099,11 @@ def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
     cleaned["notify_on_error"] = bool(cfg.get("notify_on_error", True))
     cleaned["language"] = _normalize_language(cfg.get("language"))
     cleaned["mock"] = bool(cfg.get("mock", True))
+    # Bug 2 del hub: `mock=True` por defecto hacía que una impresora bien
+    # configurada siguiera mostrando datos simulados. Si hay al menos una
+    # impresora con IP + serial + Printer ID válidos, el modo demo sobra.
+    if cleaned["mock"] and _has_valid_printer(cleaned["printers"]):
+        cleaned["mock"] = False
     return cleaned
 
 
