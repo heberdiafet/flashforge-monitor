@@ -6922,7 +6922,10 @@ class _FlashForgePageLogic:
         merged["printers"] = _merge_printer_secrets(
             incoming.get("printers") or [], current.get("printers") or []
         )
-        requested_mock = bool(merged.get("mock", True))
+        requested_mock = bool(
+            parsed.get("mock", True) if "mock" in parsed
+            else merged.get("mock", True)
+        )
         cleaned = _sanitize_config(merged)
         # Flag efímero para la UI: solo se levanta si el usuario pidió demo y
         # la normalización lo desactivó por tener una impresora válida.
