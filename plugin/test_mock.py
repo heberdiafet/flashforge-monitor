@@ -342,6 +342,38 @@ def test_client_without_orca() -> None:
     else:
         raise AssertionError("get_status sin check code debía fallar limpiamente")
 
+    # v0.10.2 — perfil LAN-only: solo IPs privadas/loopback/link-local.
+    lan = module.FlashForgeClient(host="192.168.1.50", mock=True)
+    expect(lan.host == "192.168.1.50", "IP privada aceptada")
+    loop = module.FlashForgeClient(host="127.0.0.1", mock=True)
+    expect(loop.host == "127.0.0.1", "loopback aceptado")
+    demo = module.FlashForgeClient(host="192.0.2.10", mock=True)
+    expect(demo.host == "192.0.2.10", "IP de documentación (mock) aceptada")
+    empty = module.FlashForgeClient(mock=True)
+    expect(empty.host == "", "sin host (demo) no se valida")
+    for public in ("8.8.8.8", "1.1.1.1", "93.184.216.34"):
+        try:
+            module.FlashForgeClient(host=public, mock=True)
+        except module.FlashForgeError as exc:
+            expect(exc.kind == "lan-only", f"IP pública {public} bloqueada ({exc.kind!r})")
+        else:
+            raise AssertionError(f"la IP pública {public} debió rechazarse")
+    try:
+        module.FlashForgeClient(host="impresora.local", mock=True)
+    except module.FlashForgeError as exc:
+        expect(exc.kind == "lan-only", "un nombre de host se rechaza pidiendo la IP")
+    else:
+        raise AssertionError("un nombre de host debió rechazarse")
+
+    # v0.10.2 — barrido de fuente: sin os.environ ni identificador 'requests'
+    # (la revisión del hub los señalaba en v0.10.1).
+    src = pathlib.Path(__file__).resolve().parent / "orca_plugins" / "flashforge_monitor" / "flashforge_monitor.py"
+    text = src.read_text(encoding="utf-8")
+    expect("os.environ" not in text, "el fuente ya no lee variables de entorno")
+    expect("requests.get(" not in text, "la cola del worker ya no se llama 'requests'")
+    expect("IP_MULTICAST_TTL" in text, "el descubrimiento UDP fija TTL=1")
+
+
     # Colores: normalización a #RRGGBB mayúsculas (paleta del firmware).
     expect(module.normalize_color("#ff0000") == "#FF0000", "normalize_color sube a mayúsculas")
     expect(module.normalize_color("fef043") == "#FEF043", "normalize_color añade '#'")

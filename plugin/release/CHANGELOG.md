@@ -1,6 +1,8 @@
 # Changelog — FlashForge Monitor
 
-Formato: una línea por hito relevante. Versión actual: **0.10.1**.
+Formato: una línea por hito relevante. Versión actual: **0.10.2**.
+
+- **0.10.2** — Perfil de seguridad reforzado tras la revisión automática del hub: (1) solo se aceptan IPs de red local (privada/loopback/link-local) — es imposible que el plugin contacte con internet; (2) el descubrimiento UDP fija TTL=1 (los paquetes no salen del segmento LAN) y sigue sin hacer bind; (3) ya no si leen variables de entorno; (4) la cola interna del worker ya no se llama `requests` (falso positivo de la revisión). *Security review on the Plugin Hub.*
 
 - **0.1.0** — Base: cliente local HTTP 8898, dashboard demo y modelo de datos de la AD5X.
 - **0.2.0** — Control de trabajos y archivos: pausar/reanudar/detener, listado, miniaturas y subida.

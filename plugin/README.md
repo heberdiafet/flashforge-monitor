@@ -23,7 +23,7 @@ Sin dependencias externas: solo stdlib de Python (`urllib.request`, `http.client
 `socket`, `json`, `threading`, `queue`, `time`). Toda la UI es HTML/JS plano
 servido por el puente de plugins de OrcaSlicer (nada de PyQt/wx/tkinter).
 
-> **Estado: v0.10.1 — fix del LED y fin del modo demo involuntario.** API real autenticada contra la AD5X
+> **Estado: v0.10.2 — perfil LAN-only reforzado (revisión de seguridad del hub).** API real autenticada contra la AD5X
 > (`192.168.1.50`, fw `3.1.8-1.1.1`), multi-impresora, UDP discovery,
 > notificaciones, gráficas y dashboard con sensores integrados bajo el hero,
 > control más ancho (70/30) con dial ampliado, IFS a ancho completo, homing real

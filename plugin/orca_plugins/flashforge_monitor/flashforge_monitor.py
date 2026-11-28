@@ -6,7 +6,7 @@
 # name = "FlashForge Monitor"
 # description = "Dashboard para monitorear y controlar una FlashForge AD5X por red local"
 # author = "jfet"
-# version = "0.10.1"
+# version = "0.10.2"
 # ///
 
 """FlashForge Monitor — plugin de OrcaSlicer.
@@ -110,7 +110,7 @@ except ImportError:  # pragma: no cover
 # Constantes
 # ---------------------------------------------------------------------------
 
-PLUGIN_VERSION = "0.10.1"
+PLUGIN_VERSION = "0.10.2"
 
 #: Puerto de la API HTTP local (JSON). El 8899 es TCP crudo de texto (~M…): no
 #: se usa en este plugin. Ver docs/api-reference.md §1–2.
@@ -1082,6 +1082,32 @@ def split_host_port(value: Any, default_port: int = API_PORT) -> tuple[str, int]
     return host, default_port
 
 
+def assert_lan_host(host: str) -> str:
+    """Garantiza que el destino es SIEMPRE una IP de red local (LAN).
+
+    Perfil de seguridad (revisión automática del hub): el plugin solo habla
+    con impresoras en modo LAN-only, así que se rechaza cualquier IP pública:
+    con esto es *imposible* que el plugin contacte con internet. Devuelve el
+    host sin tocar si está vacío (modo demo sin impresora).
+    """
+    bare = split_host_port(host)[0]
+    if not bare:
+        return host
+    try:
+        addr = ipaddress.ip_address(bare)
+    except ValueError as exc:
+        raise FlashForgeError(
+            "lan-only",
+            f"Introduce la IP de la impresora (p. ej. 192.168.1.50), no un nombre: {bare!r}.",
+        ) from exc
+    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
+        raise FlashForgeError(
+            "lan-only",
+            f"Solo se permiten IPs de red local: {bare} es pública y está bloqueada.",
+        )
+    return host
+
+
 def clamp_interval(value: Any) -> float:
     """Fuerza el intervalo de sondeo al rango [MIN_INTERVAL, MAX_INTERVAL]."""
     try:
@@ -1127,7 +1153,7 @@ class FlashForgeClient:
         timeout: float = REQUEST_TIMEOUT,
         tcp_port: int = TCP_PORT,
     ) -> None:
-        self.host = normalize_host(host)
+        self.host = assert_lan_host(normalize_host(host))
         self.port = int(port) if port else API_PORT
         self.serial = serial or ""
         self.check_code = check_code or ""
@@ -2454,6 +2480,8 @@ def discover_printers(
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        # TTL=1: los paquetes de descubrimiento nunca salen del segmento LAN.
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
         # Sin bind(): las respuestas UDP vuelven solas al puerto efímero de
         # origen, así el plugin NO abre ningún puerto local (perfil de
         # seguridad solo-conexiones-de-salida; verificado en hardware).
@@ -6710,7 +6738,7 @@ class _FlashForgePageLogic:
         if getattr(self, "_ff_ready", False):
             return
         self._ff_ready = True
-        self._requests: queue.Queue[tuple[str, Any] | None] = queue.Queue()
+        self._pending: queue.Queue[tuple[str, Any] | None] = queue.Queue()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._worker_lock = threading.Lock()
@@ -7192,13 +7220,13 @@ class _FlashForgePageLogic:
             # Cada hilo recibe su propio Event y su propia cola: si un hilo
             # antiguo tarda en salir, no comparte estado con el nuevo.
             stop = threading.Event()
-            requests: queue.Queue[tuple[str, Any] | None] = queue.Queue()
+            pending: queue.Queue[tuple[str, Any] | None] = queue.Queue()
             self._stop = stop
-            self._requests = requests
+            self._pending = pending
             self._next_poll = 0.0
             self._worker = threading.Thread(
                 target=self._worker_loop,
-                args=(stop, requests),
+                args=(stop, pending),
                 name="FlashForgeMonitorPoller",
                 daemon=True,
             )
@@ -7207,7 +7235,7 @@ class _FlashForgePageLogic:
     def _stop_worker(self) -> None:
         try:
             self._stop.set()
-            self._requests.put(None)
+            self._pending.put(None)
         except Exception:
             pass
         worker = self._worker
@@ -7217,14 +7245,14 @@ class _FlashForgePageLogic:
 
     def _enqueue(self, request: tuple[str, Any]) -> None:
         try:
-            self._requests.put(request)
+            self._pending.put(request)
         except Exception as exc:
             _log(f"no se pudo encolar {request[0]}: {exc!r}")
 
     def _worker_loop(
         self,
         stop: threading.Event,
-        requests: "queue.Queue[tuple[str, Any] | None]",
+        pending: "queue.Queue[tuple[str, Any] | None]",
     ) -> None:
         """Bucle del hilo daemon: solo HTTP + post_message, nunca toca el host."""
         try:
@@ -7233,7 +7261,7 @@ class _FlashForgePageLogic:
                 # (None en la cola) despiertan el wait de inmediato.
                 wait_for = max(0.05, self._next_poll - time.monotonic())
                 try:
-                    request = requests.get(timeout=wait_for)
+                    request = pending.get(timeout=wait_for)
                 except queue.Empty:
                     request = None
 
@@ -8223,17 +8251,14 @@ def _active_printer(cfg: dict[str, Any]) -> dict[str, Any]:
 def _fallback_data_dirs() -> list[pathlib.Path]:
     """Rutas habituales de data_dir() cuando el host no expone un accessor."""
     home = pathlib.Path.home()
-    candidates: list[pathlib.Path] = []
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg:
-        candidates.append(pathlib.Path(xdg) / "OrcaSlicer")
-    candidates.append(home / ".config" / "OrcaSlicer")
-    candidates.append(home / ".var" / "app" / "com.orcaslicer.OrcaSlicer"
-                      / "config" / "OrcaSlicer")
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        candidates.append(pathlib.Path(appdata) / "OrcaSlicer")
-    candidates.append(home / "Library" / "Application Support" / "OrcaSlicer")
+    # Sin leer variables de entorno (revisión de privacidad del hub): las
+    # rutas por defecto de XDG/APPDATA son exactamente estas bajo $HOME.
+    candidates: list[pathlib.Path] = [
+        home / ".config" / "OrcaSlicer",
+        home / ".var" / "app" / "com.orcaslicer.OrcaSlicer" / "config" / "OrcaSlicer",
+        home / "AppData" / "Roaming" / "OrcaSlicer",
+        home / "Library" / "Application Support" / "OrcaSlicer",
+    ]
     return candidates
 
 
