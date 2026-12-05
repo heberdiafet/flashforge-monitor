@@ -22,7 +22,10 @@ import zipfile
 NAME = "FlashForgeMonitor"
 VERSION = "0.10.1"
 NORMALIZED = "flashforgemonitor"
-DIST_INFO = f"flashforge_monitor-{VERSION}.dist-info"
+# PEP 503/427: el directorio .dist-info debe ser <nombre_normalizado>-<versión>.
+# "FlashForgeMonitor" normaliza a "flashforgemonitor" (SIN guion bajo): uv lo
+# rechaza con "invalid package format" si usa "flashforge_monitor".
+DIST_INFO = f"{NORMALIZED}-{VERSION}.dist-info"
 WHEEL_NAME = f"{NORMALIZED}-{VERSION}-py3-none-any.whl"
 STABLE_NAME = "flashforge_monitor_any.whl"
 

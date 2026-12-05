@@ -17,6 +17,7 @@ import importlib
 import io
 import pathlib
 import py_compile
+import re
 import sys
 import tempfile
 import types
@@ -82,6 +83,12 @@ def validate(path: pathlib.Path) -> int:
         metadata = metadata_headers(wheel.read(f"{dist_info}/METADATA"))
         check("METADATA Name = FlashForgeMonitor",
               metadata.get("name") == "FlashForgeMonitor", metadata.get("name", ""))
+        # PEP 503: el .dist-info debe empezar por el nombre normalizado del
+        # paquete (uv rechaza el wheel con "invalid package format" si no).
+        pep503 = re.sub(r"[-_.]+", "-", metadata.get("name", "")).lower()
+        expected_di = f"{pep503}-{metadata.get('version', '')}.dist-info"
+        check(f"dist-info = <nombre PEP 503>-<versión>.dist-info ({expected_di})",
+              dist_info == expected_di, dist_info)
         check(f"METADATA Version = {VERSION}",
               metadata.get("version") == VERSION, metadata.get("version", ""))
         check("METADATA Author = Heberdiafet",
