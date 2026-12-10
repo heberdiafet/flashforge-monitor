@@ -23,7 +23,7 @@ Sin dependencias externas: solo stdlib de Python (`urllib.request`, `http.client
 `socket`, `json`, `threading`, `queue`, `time`). Toda la UI es HTML/JS plano
 servido por el puente de plugins de OrcaSlicer (nada de PyQt/wx/tkinter).
 
-> **Estado: v0.10.2 — wheel corregido (PEP 503, instalable con uv) sobre la v0.10.1 (fixes del hub + LAN-only).** API real autenticada contra la AD5X
+> **Estado: v0.10.3 — tiempos estilo Bambu en la barra (transcurrido, restante, hora estimada de fin).** API real autenticada contra la AD5X
 > (`192.168.1.50`, fw `3.1.8-1.1.1`), multi-impresora, UDP discovery,
 > notificaciones, gráficas y dashboard con sensores integrados bajo el hero,
 > control más ancho (70/30) con dial ampliado, IFS a ancho completo, homing real

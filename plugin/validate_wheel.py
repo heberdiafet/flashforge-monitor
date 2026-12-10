@@ -24,7 +24,7 @@ import types
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
-VERSION = "0.10.2"
+VERSION = "0.10.3"
 DEFAULT = ROOT / "dist" / f"flashforgemonitor-{VERSION}-py3-none-any.whl"
 STABLE = "flashforge_monitor_any.whl"
 PACKAGE = "flashforge_monitor"

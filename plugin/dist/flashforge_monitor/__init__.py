@@ -6,7 +6,7 @@
 # name = "FlashForge Monitor"
 # description = "Dashboard para monitorear y controlar una FlashForge AD5X por red local"
 # author = "jfet"
-# version = "0.10.2"
+# version = "0.10.3"
 # ///
 
 """FlashForge Monitor — plugin de OrcaSlicer.
@@ -110,7 +110,7 @@ except ImportError:  # pragma: no cover
 # Constantes
 # ---------------------------------------------------------------------------
 
-PLUGIN_VERSION = "0.10.2"
+PLUGIN_VERSION = "0.10.3"
 
 #: Puerto de la API HTTP local (JSON). El 8899 es TCP crudo de texto (~M…): no
 #: se usa en este plugin. Ver docs/api-reference.md §1–2.
@@ -562,6 +562,7 @@ _I18N_PAIRS: list[tuple[str, str]] = [('Sin vista previa', 'No preview'),
  ('Plataforma liberada. La impresora vuelve a ready.',
   'Platform cleared. The printer is returning to ready.'),
  ('Capa {layer} / {total}', 'Layer {layer} / {total}'),
+ ('Hora estimada de fin: {time}', 'Estimated finish time: {time}'),
  ('Error {code}', 'Error {code}'),
  ('Cargando filamento (slot {slot})…', 'Loading filament (slot {slot})…'),
  ('Descargando filamento (slot {slot})…', 'Unloading filament (slot {slot})…'),
@@ -1586,6 +1587,7 @@ class FlashForgeClient:
             "remaining_min": int(round(remaining_s / 60.0)),
             "remaining_s": int(round(remaining_s)),
             "elapsed_s": _to_int(detail.get("printDuration")),
+            "filament_used_g": round(_to_float(detail.get("cumulativeFilament")), 2),
             "layer": _to_int(detail.get("printLayer")),
             "total_layers": _to_int(detail.get("targetPrintLayer")),
         }
@@ -2390,6 +2392,7 @@ class FlashForgeClient:
                     "remaining_min": 0,
                     "remaining_s": 0,
                     "elapsed_s": 0,
+                    "filament_used_g": 0.0,
                     "layer": 0,
                     "total_layers": 0,
                 },
@@ -2421,6 +2424,7 @@ class FlashForgeClient:
                 "remaining_min": remaining,
                 "remaining_s": remaining * 60,
                 "elapsed_s": int(elapsed),
+                "filament_used_g": round(7.07 * progress / 100.0, 2),
                 "layer": int(progress / 100.0 * layers_total),
                 "total_layers": layers_total,
             },
@@ -2810,6 +2814,9 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   .progress-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
   .progress-pct { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
   .progress-row .muted { display: inline-flex; align-items: center; gap: 4px; }
+  .progress-row.sub { justify-content: flex-end; font-size: 12px; margin-top: 2px; }
+  .hero-right { display: flex; align-items: center; gap: 10px; }
+  .hero-times { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
   .hero-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
   .hero-actions .btn { padding: 9px 16px; }
 
@@ -3283,14 +3290,22 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
                   <h1 id="job-name" class="skeleton">Sin trabajo</h1>
                   <div class="hero-sub" id="job-sub">—</div>
                 </div>
-                <span class="chip idle" id="job-state"><span class="dot"></span><span id="job-state-text">—</span></span>
+                <div class="hero-right">
+                  <span class="hero-times muted mono" id="job-times" hidden>
+                    <span class="icon" data-icon="clock"></span><span id="job-elapsed-top"></span><span id="job-sep"> · </span><span class="icon" data-icon="scale"></span><span id="job-filament"></span>
+                  </span>
+                  <span class="chip idle" id="job-state"><span class="dot"></span><span id="job-state-text">—</span></span>
+                </div>
               </div>
               <div class="progress">
                 <div class="bar big"><i id="job-bar"></i></div>
                 <div class="progress-row">
                   <span class="progress-pct mono" id="job-progress">—</span>
-                  <span class="muted"><span class="icon" data-icon="clock"></span><span id="job-remaining">—</span></span>
                   <span class="muted"><span class="icon" data-icon="layers"></span><span id="job-layer"></span></span>
+                  <span class="muted"><span class="icon" data-icon="clock"></span><span id="job-remaining">—</span></span>
+                </div>
+                <div class="progress-row sub" id="job-finish-wrap" hidden>
+                  <span class="muted"><span class="icon" data-icon="clock"></span><span id="job-finish">—</span></span>
                 </div>
               </div>
               <div class="meta-row hero-meta">
@@ -4204,6 +4219,17 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     return total + " s";
   }
 
+  // v0.10.3 — formato compacto estilo Bambu Studio (1h6min43s).
+  function fmtDurationCompact(seconds) {
+    var total = Math.max(0, Math.round(Number(seconds) || 0));
+    var h = Math.floor(total / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var s = total % 60;
+    if (h > 0) { return h + "h" + m + "min" + s + "s"; }
+    if (m > 0) { return m + "min" + s + "s"; }
+    return s + "s";
+  }
+
   function setPlatformBusy(busy) {
     ui.platformBusy = Boolean(busy);
     var confirm = $("btn-confirm-platform");
@@ -4389,12 +4415,40 @@ window.__I18N_PAIRS = {{I18N_JSON}};
     progress = Math.max(0, Math.min(100, progress));
     setText("job-progress", progress > 0 ? num(progress, 1) + " %" : "—");
     setBar("job-bar", progress);
-    setText("job-remaining", fmtMin(job.remaining_min));
+    var remaining = Math.max(0, Number(job.remaining_s) || 0);
+    setText("job-remaining", remaining > 0 ? "-" + fmtDuration(remaining) : "—");
     setText("job-layer", Number(job.total_layers) > 0 ? "Capa " + job.layer + " / " + job.total_layers : "");
 
     var paused = (state === "pause" || state === "paused" || state === "paused_p");
     var active = isWorking(state);
     var jobActive = active && !transient;
+    // v0.10.3 — tiempos estilo Bambu Studio: transcurrido + filamento (arriba)
+    // y hora estimada de fin (bajo la barra de progreso).
+    var elapsed = Math.max(0, Number(job.elapsed_s) || 0);
+    var filament = Math.max(0, Number(job.filament_used_g) || 0);
+    var working = active || paused;
+    var timesEl = $("job-times");
+    if (timesEl) {
+      var showTimes = working && (elapsed > 0 || filament > 0);
+      timesEl.hidden = !showTimes;
+      setText("job-elapsed-top", elapsed > 0 ? fmtDurationCompact(elapsed) : "");
+      setText("job-filament", filament > 0 ? num(filament, 2) + " g" : "");
+      var sep = $("job-sep");
+      if (sep) { sep.hidden = !(elapsed > 0 && filament > 0); }
+    }
+    var finishWrap = $("job-finish-wrap");
+    if (finishWrap) {
+      var showFinish = working && remaining > 0;
+      finishWrap.hidden = !showFinish;
+      if (showFinish) {
+        var eta = new Date(Date.now() + remaining * 1000);
+        var hh = ("0" + eta.getHours()).slice(-2);
+        var mm = ("0" + eta.getMinutes()).slice(-2);
+        setText("job-finish", translateText("Hora estimada de fin: " + hh + ":" + mm));
+      } else {
+        setText("job-finish", "—");
+      }
+    }
     var hasJob = Boolean(String(job.name || "").trim() && job.name !== "—")
       || Number(job.progress) > 0 || active;
     var heroEl = document.querySelector(".hero");

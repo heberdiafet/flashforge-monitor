@@ -459,6 +459,7 @@ _FAKE_DETAIL: dict = {
     "targetPrintLayer": 280,
     "printDuration": 900,
     "estimatedTime": 3480,
+    "cumulativeFilament": 7.07,
     "printFileName": "AD5X_benchy_0.20mm_PLA_1h02m.gx",
     "rightTemp": 215.2,
     "rightTargetTemp": 220,
@@ -764,6 +765,7 @@ def test_client_real_api() -> None:
         expect(status["job"]["name"].startswith("AD5X_benchy"), "nombre del trabajo")
         expect(status["job"]["progress"] == 42.3, "printProgress 0-1 → porcentaje")
         expect(status["job"]["remaining_min"] == 58, "estimatedTime (s) → minutos")
+        expect(status["job"]["filament_used_g"] == 7.07, "cumulativeFilament → gramos usados")
         expect(status["job"]["layer"] == 118 and status["job"]["total_layers"] == 280,
                "capas actual/total")
         expect(status["pid"] == 38, "pid hex '0026' → 38 (AD5X)")

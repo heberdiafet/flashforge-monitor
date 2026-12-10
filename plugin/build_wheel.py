@@ -20,7 +20,7 @@ import sys
 import zipfile
 
 NAME = "FlashForgeMonitor"
-VERSION = "0.10.2"
+VERSION = "0.10.3"
 NORMALIZED = "flashforgemonitor"
 # PEP 503/427: el directorio .dist-info debe ser <nombre_normalizado>-<versión>.
 # "FlashForgeMonitor" normaliza a "flashforgemonitor" (SIN guion bajo): uv lo

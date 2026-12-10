@@ -1,6 +1,8 @@
 # Changelog — FlashForge Monitor
 
-Formato: una línea por hito relevante. Versión actual: **0.10.2**.
+Formato: una línea por hito relevante. Versión actual: **0.10.3**.
+
+- **0.10.3** — Barra de progreso con tiempos estilo Bambu Studio: transcurrido (`1h6min43s`) y filamento usado (`7.07 g`, de `cumulativeFilament`) junto al estado; restante con signo menos (`-1h5min`) junto a la capa; y bajo la barra **hora estimada de fin** (`Hora estimada de fin: 01:01`, calculada con `estimatedTime`). i18n ES/EN.
 
 - **0.10.2** — **Wheel corregido**: el `.dist-info` ahora usa el nombre normalizado PEP 503 (`flashforgemonitor-<ver>.dist-info`); el wheel de la 0.10.1 era rechazado por `uv` (OrcaSlicer AppImage) con «invalid package format» al instalar desde el hub. Verificado con `uv pip install` + `import flashforge_monitor`; el validador gana un chequeo PEP 503 (25/25). El nombre estable del archivo no cambia (`flashforge_monitor_any.whl`).
 
